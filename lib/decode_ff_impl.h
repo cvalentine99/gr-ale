@@ -1,146 +1,128 @@
 /* -*- c++ -*- */
-/* 
+/*
  * Copyright 2015 Milen Rangelov <gat3way@gmail.com>
- * 
- * This is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 3, or (at your option)
- * any later version.
- * 
- * This software is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- * 
- * You should have received a copy of the GNU General Public License
- * along with this software; see the file COPYING.  If not, write to
- * the Free Software Foundation, Inc., 51 Franklin Street,
- * Boston, MA 02110-1301, USA.
+ * Copyright 2026 gr-ale contributors
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
 #ifndef INCLUDED_ALE_DECODE_FF_IMPL_H
 #define INCLUDED_ALE_DECODE_FF_IMPL_H
 
 #include <ale/decode_ff.h>
-
-#define NR                          17
-#define FFT_SIZE                    64
-#define MOD_64                      64
-#define SYMBOLS_PER_WORD            49
-#define VOTE_BUFFER_LENGTH          48
-#define NOT_WORD_SYNC               0
-#define WORD_SYNC                   1
-#define BITS_PER_SYMBOL             3
-#define VOTE_ARRAY_LENGTH           (SYMBOLS_PER_WORD*BITS_PER_SYMBOL)
-#define PI                          M_PI
-#define BAD_VOTE_THRESHOLD          25
-#define SYNC_ERROR_THRESHOLD        1
-
-
-#define ASCII_128  0
-#define ASCII_64   1
-#define ASCII_38   2
-
-
+#include <gnuradio/logger.h>
+#include <pmt/pmt.h>
+#include <complex>
+#include <cstdio>
+#include <string>
+#include <vector>
 
 namespace gr {
   namespace ale {
 
-    typedef struct
-    {
-        double real;
-        double imag;
-    } Complex;
+    // Protocol and DSP constants
+    constexpr int NR                   = 17;
+    constexpr int FFT_SIZE             = 64;
+    constexpr int MOD_64               = 64;
+    constexpr int SYMBOLS_PER_WORD     = 49;
+    constexpr int VOTE_BUFFER_LENGTH   = 48;
+    constexpr int BITS_PER_SYMBOL      = 3;
+    constexpr int VOTE_ARRAY_LENGTH    = SYMBOLS_PER_WORD * BITS_PER_SYMBOL;
+    constexpr int BAD_VOTE_THRESHOLD   = 25;
+    constexpr int SYNC_ERROR_THRESHOLD = 1;
+    constexpr int NOT_WORD_SYNC        = 0;
+    constexpr int WORD_SYNC            = 1;
+    constexpr int BER_SENTINEL         = 26;
+    constexpr int STATE_TIMEOUT_SAMPLES = 32000; // 4 seconds at 8 kHz
 
+    // ASCII character set classifications
+    constexpr int ASCII_128 = 0;
+    constexpr int ASCII_64  = 1;
+    constexpr int ASCII_38  = 2;
+
+    using complex_d = std::complex<double>;
 
     class decode_ff_impl : public decode_ff
     {
      private:
-      // Nothing to declare in this block.
-        double  fft_cs_twiddle[FFT_SIZE];
-        double  fft_ss_twiddle[FFT_SIZE];
-        double  fft_history[FFT_SIZE];
-        Complex fft_out[FFT_SIZE];
-        double  fft_mag[FFT_SIZE];
-        int     fft_history_offset;
-        /*
-         * sync information
-         */
-        double mag_sum[NR][FFT_SIZE];
-        //double mag_history[NR][FFT_SIZE][SYMBOLS_PER_WORD];
-        int    mag_history_offset;
-        int    word_sync[NR];
+      // FFT processing buffers
+      double    d_fft_cs_twiddle[FFT_SIZE];
+      double    d_fft_ss_twiddle[FFT_SIZE];
+      double    d_fft_history[FFT_SIZE];
+      complex_d d_fft_out[FFT_SIZE];
+      double    d_fft_mag[FFT_SIZE];
+      int       d_fft_history_offset;
 
-        // worker data
-        int started[NR]; /* if other than DATA has arrived */
-        int bits[NR][VOTE_ARRAY_LENGTH];
-        int input_buffer_pos[NR];
-        int word_sync_position[NR];
+      // Sync / magnitude tracking
+      double  d_mag_sum[NR][FFT_SIZE];
+      int     d_mag_history_offset;
+      int     d_word_sync[NR];
 
-        // protocol data
-        char to[4];
-        char from[4];
-        char data[4];
-        char rep[4];
-        char tis[4];
-        char tws[4];
-        char current[64];
-        char current2[64];
-        int ber[NR];
-        int lastber;
-        int bestpos;
+      // Per-channel worker data
+      int  d_started[NR];
+      int  d_bits[NR][VOTE_ARRAY_LENGTH];
+      int  d_input_buffer_pos[NR];
+      int  d_word_sync_position[NR];
 
-        int inew;
-        int ito;
-        int ifrom;
-        int idata;
-        int irep;
-        int itis;
-        int itws;
-        int state;
-        int state_count;
-        int stage;
+      // Protocol fields
+      std::string d_to;
+      std::string d_from;
+      std::string d_data;
+      std::string d_rep;
+      std::string d_tis;
+      std::string d_tws;
+      std::string d_current;
+      std::string d_current2;
 
-        int last_symbol[NR];
-        int last_sync_position[NR];
-        int sample_count;
-        int frequency;
-        int recording;
-        int wavsec;
-        char wavdir[1024];
-        int wavsamples;
-        FILE *wavfile;
+      int  d_ber[NR];
+      int  d_lastber;
+      int  d_bestpos;
 
+      int  d_inew;
+      int  d_ito, d_ifrom, d_idata, d_irep, d_itis, d_itws;
+      int  d_state;
+      int  d_state_count;
+      int  d_stage;
 
+      int  d_last_symbol[NR];
+      int  d_last_sync_position[NR];
+      int  d_sample_count;
+      int  d_frequency;
+      bool d_verbose;
 
-        unsigned long golay_encode(unsigned int data);
-        unsigned int golay_decode(unsigned long code, int *errors);
-        int decode_word (unsigned long word, int nr, int berw);
-        unsigned long modem_de_interleave_and_fec(int *input, int *errors);
-        void modem_new_symbol(int sym, int nr);
-        void modem_init(void);
-        void log(char *current, char *current2, int state, int ber);
-        void do_modem(float *sample, int length);
-        void start_wav();
-        void stop_wav();
+      // WAV recording state
+      bool        d_recording;
+      int         d_wavsec;
+      std::string d_wavdir;
+      int         d_wavsamples;
+      FILE*       d_wavfile;
 
+      // PMT message port name
+      pmt::pmt_t  d_port_ale_out;
 
+      // DSP and protocol methods
+      unsigned long golay_encode(unsigned int data);
+      unsigned int  golay_decode(unsigned long code, int* errors);
+      int  decode_word(unsigned long word, int nr, int berw);
+      unsigned long modem_de_interleave_and_fec(int* input, int* errors);
+      void modem_new_symbol(int sym, int nr);
+      void modem_init();
+      void emit_message(const std::string& current, const std::string& current2,
+                        int state, int ber);
+      void do_modem(const float* sample, int length);
+      void start_wav();
+      void stop_wav();
 
      public:
-      decode_ff_impl(int freq,char *wdir, int wsec);
+      decode_ff_impl(int freq, const std::string& wdir, int wsec, bool verbose);
       ~decode_ff_impl();
 
-      // Where all the action really happens
-      void forecast (int noutput_items, gr_vector_int &ninput_items_required);
-
-      int general_work(int noutput_items,
-		       gr_vector_int &ninput_items,
-		       gr_vector_const_void_star &input_items,
-		       gr_vector_void_star &output_items);
+      int work(int noutput_items,
+               gr_vector_const_void_star& input_items,
+               gr_vector_void_star& output_items) override;
     };
 
   } // namespace ale
 } // namespace gr
 
 #endif /* INCLUDED_ALE_DECODE_FF_IMPL_H */
-

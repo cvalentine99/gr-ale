@@ -1,178 +1,150 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 ##################################################
-# Gnuradio Python Flow Graph
-# Title: Top Block
-# Generated: Tue Dec  8 14:12:15 2015
+# Multi-channel ALE decoder for RTL-SDR
+#
+# Original: Milen Rangelov <gat3way@gmail.com>, 2015
+# Updated for Python 3 and gr-ale 1.0, 2026
 ##################################################
+
+import argparse
+import math
+import sys
 
 from gnuradio import blocks
-from gnuradio import eng_notation
-from gnuradio import filter
+from gnuradio import filter as gr_filter
 from gnuradio import gr
-from gnuradio.eng_option import eng_option
 from gnuradio.filter import firdes
-from optparse import OptionParser
 import ale
-import osmosdr
-import math
+
+try:
+    import osmosdr
+except ImportError:
+    print("Error: gr-osmosdr is required for RTL-SDR support.")
+    print("Install with: sudo apt install gr-osmosdr")
+    sys.exit(1)
 
 
-
-def median(lst):
-    maxel = 0
-    maxind = 0
-    for a in range(2,30):
-        summ=0
-        for b in lst:
-            if abs((a*1000000)-b)<1000000:
-                summ+=1
-        if summ>maxel:
-            maxel = a
-            maxind = a
-    return maxind*1000000
+def find_center_frequency(freqs):
+    """Find the MHz band with the most frequencies to use as center."""
+    best_count = 0
+    best_mhz = 0
+    for mhz in range(2, 30):
+        center = mhz * 1_000_000
+        count = sum(1 for f in freqs if abs(center - f) < 1_000_000)
+        if count > best_count:
+            best_count = count
+            best_mhz = mhz
+    return best_mhz * 1_000_000
 
 
-class top_block(gr.top_block):
+class ALEMonitor(gr.top_block):
 
-    def __init__(self):
+    def __init__(self, args):
+        gr.top_block.__init__(self, "ALE Monitor")
 
-        self.offset = offset = 5000000
-        self.base = base = options.offset
+        self.base = args.offset
 
-        if options.file:
-            fl = open(options.file,"r")
-            line = fl.readline()
-            freqs = []
-            names = []
-            while line:
-                line_s = line.split(" ")[0]
-                try:
-                    freqs.append(int(line_s))
-                    names.append(line[len(line_s):].strip(" ").strip("\n"))
-                except Exception:
-                    print "???",line_s
-                line = fl.readline()
-
-            med = median(freqs)
-            self.offset = med
-            self.cfreq = []
-            i=0
-            for el in freqs:
-                if abs(el-self.offset)<1000000:
-                    self.cfreq.append(el - self.offset)
-                    print "Frequency:", el,"["+names[i]+"]" 
-                i+=1
-
+        if args.freqfile:
+            freqs, names = self._load_frequency_file(args.freqfile)
+            self.center = find_center_frequency(freqs)
+            self.channels = []
+            for i, freq in enumerate(freqs):
+                if abs(freq - self.center) < 1_000_000:
+                    self.channels.append(freq - self.center)
+                    print(f"Channel: {freq} Hz [{names[i]}]")
         else:
-            self.offset = int(math.floor(options.freq / 1000000)) * 1000000
-            self.cfreq = [options.freq - self.offset]
+            self.center = int(math.floor(args.freq / 1_000_000)) * 1_000_000
+            self.channels = [args.freq - self.center]
+            print(f"Channel: {args.freq} Hz")
+
+        # SDR source
+        samp_rate = 2_000_000
+        audio_rate = 48_000
+        decimation = samp_rate // audio_rate
+
+        self.source = osmosdr.source(args=f"numchan=1 rtl={args.device}")
+        self.source.set_sample_rate(samp_rate)
+        self.source.set_center_freq(self.base + self.center, 0)
+        self.source.set_freq_corr(args.ppm, 0)
+        self.source.set_dc_offset_mode(0, 0)
+        self.source.set_iq_balance_mode(0, 0)
+        self.source.set_gain_mode(False, 0)
+        self.source.set_gain(args.gain, 0)
+        self.source.set_if_gain(args.gain, 0)
+        self.source.set_bb_gain(args.gain, 0)
+
+        # Per-channel processing
+        xlate_taps = firdes.complex_band_pass(1, samp_rate, 100, audio_rate, 2000)
+
+        for ch_offset in self.channels:
+            freq_abs = self.center + ch_offset
+
+            xlate = gr_filter.freq_xlating_fir_filter_ccc(
+                decimation, xlate_taps, ch_offset, samp_rate)
+
+            bpf = gr_filter.fir_filter_ccf(6, firdes.band_pass(
+                10, audio_rate, 100, 4000, 200, firdes.WIN_HAMMING, 6.76))
+
+            to_real = blocks.complex_to_real(1)
+
+            decoder = ale.decode_ff(
+                freq=freq_abs,
+                wdir=args.wavdir,
+                wsec=args.wavsec,
+                verbose=True
+            )
+
+            self.connect(self.source, xlate, bpf, to_real, decoder)
+
+    def _load_frequency_file(self, path):
+        """Load frequencies from a text file (one per line, optional name after space)."""
+        freqs = []
+        names = []
+        with open(path, "r") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split(None, 1)
+                try:
+                    freqs.append(int(parts[0]))
+                    names.append(parts[1] if len(parts) > 1 else "")
+                except ValueError:
+                    print(f"Warning: skipping invalid line: {line}")
+        return freqs, names
 
 
+def main():
+    parser = argparse.ArgumentParser(
+        description="Multi-channel ALE (MIL-STD-188-141A) decoder using RTL-SDR")
+    parser.add_argument("-d", "--device", type=str, default="0",
+                        help="RTL-SDR device index or serial (default: 0)")
+    parser.add_argument("-o", "--offset", type=int, default=0,
+                        help="Upconverter LO frequency in Hz (default: 0)")
+    parser.add_argument("-p", "--ppm", type=float, default=0.0,
+                        help="Frequency correction in PPM")
+    parser.add_argument("-g", "--gain", type=float, default=10.0,
+                        help="Receiver gain in dB")
+    parser.add_argument("-f", "--freq", type=int, default=14_346_000,
+                        help="Single frequency in Hz")
+    parser.add_argument("-F", "--freqfile", type=str, default="",
+                        help="File with frequency list (one per line)")
+    parser.add_argument("-w", "--wavdir", type=str, default="",
+                        help="Directory to save WAV recordings")
+    parser.add_argument("-s", "--wavsec", type=int, default=0,
+                        help="Record N seconds of voice after call establishment")
+    args = parser.parse_args()
 
-        gr.top_block.__init__(self, "Top Block")
-
-
-        ##################################################
-        # Variables
-        ##################################################
-        self.xlate_taps = xlate_taps = firdes.complex_band_pass(1, 2000000, 100, 48000, 2000)
-        self.freq_xlating_fir_filter_xxx = []
-        self.blocks_float_to_short = []
-        self.band_pass_filter = []
-        self.ale_decode_ff = []
-        self.blocks_complex_to_real = []
-
-
-        a = 0
-        for cf in self.cfreq:
-
-            self.freq_xlating_fir_filter_xxx.append(filter.freq_xlating_fir_filter_ccc(2000000/48000, (xlate_taps), cf, 2000000))
-            self.blocks_complex_to_real.append(blocks.complex_to_real(1))
-            self.band_pass_filter.append(filter.fir_filter_ccf(6, firdes.band_pass(
-                	10, 48000, 100, 4000, 200, firdes.WIN_HAMMING, 6.76)))
-            self.ale_decode_ff.append(ale.decode_ff(self.offset+cf,options.wavdir,options.wavsec))
-            a+=1
-
-
-
-
-
-        ##################################################
-        # Blocks
-        ##################################################
-        self.osmosdr_source_0 = osmosdr.source( args="numchan=" + str(1) + " " + "rtl="+str(options.device) )
-        self.osmosdr_source_0.set_sample_rate(2000000)
-        self.osmosdr_source_0.set_center_freq(self.base + self.offset, 0)
-        self.osmosdr_source_0.set_freq_corr(options.ppm, 0)
-        self.osmosdr_source_0.set_dc_offset_mode(0, 0)
-        self.osmosdr_source_0.set_iq_balance_mode(0, 0)
-        self.osmosdr_source_0.set_gain_mode(False, 0)
-        self.osmosdr_source_0.set_gain(options.gain, 0)
-        self.osmosdr_source_0.set_if_gain(options.gain, 0)
-        self.osmosdr_source_0.set_bb_gain(options.gain, 0)
-        self.osmosdr_source_0.set_antenna("", 0)
-        self.osmosdr_source_0.set_bandwidth(0, 0)
+    tb = ALEMonitor(args)
+    print("Starting ALE monitor... Press Ctrl+C to stop.")
+    try:
+        tb.start()
+        tb.wait()
+    except KeyboardInterrupt:
+        print("\nStopping...")
+        tb.stop()
+        tb.wait()
 
 
-        ##################################################
-        # Connections
-        ##################################################
-        a = 0
-
-        for cf in self.cfreq:
-            self.connect((self.osmosdr_source_0, 0), (self.freq_xlating_fir_filter_xxx[a], 0))
-            self.connect((self.freq_xlating_fir_filter_xxx[a], 0), (self.band_pass_filter[a], 0))
-            self.connect((self.blocks_complex_to_real[a], 0), (self.ale_decode_ff[a], 0))
-            self.connect((self.band_pass_filter[a], 0), (self.blocks_complex_to_real[a], 0))
-            a+=1
-
-
-
-    def get_xlate_taps(self):
-        return self.xlate_taps
-
-    def set_xlate_taps(self, xlate_taps):
-        self.xlate_taps = xlate_taps
-        self.freq_xlating_fir_filter_xxx_0.set_taps((self.xlate_taps))
-
-    def get_offset_cfreq(self):
-        return self.offset_cfreq
-
-    def set_offset_cfreq(self, offset_cfreq):
-        self.offset_cfreq = offset_cfreq
-        self.freq_xlating_fir_filter_xxx_0.set_center_freq(self.offset_cfreq)
-
-    def get_offset(self):
-        return self.offset
-
-    def set_offset(self, offset):
-        self.offset = offset
-        self.osmosdr_source_0.set_center_freq(self.base+self.offset, 0)
-
-    def get_base(self):
-        return self.base
-
-    def set_base(self, base):
-        self.base = base
-        self.osmosdr_source_0.set_center_freq(self.base+self.offset, 0)
-
-
-
-if __name__ == '__main__':
-    parser = OptionParser(option_class=eng_option, usage="%prog: [options]")
-    parser.add_option("-d", "--device", type="string", default="0", help="RTL device")
-    parser.add_option("-o", "--offset", type="int", default="200000000",help="Upconverter LO frequency (default is 200000000)")
-    parser.add_option("-p", "--ppm", type="eng_float", default="0",help="PPM error")
-    parser.add_option("-g", "--gain", type="eng_float", default=10,help="Receiver gain")
-    parser.add_option("-f", "--freq", type="int", default=10,help="Frequency")
-    parser.add_option("-F", "--file", type="str", default="",help="Frequencies list file")
-    parser.add_option("-w", "--wavdir", type="str", default="",help="Directory to save wav files to")
-    parser.add_option("-s", "--wavsec", type="int", default=0,help="Record <wavsec> seconds of communication")
-
-    (options, args) = parser.parse_args()
-
-
-
-    tb = top_block()
-    tb.start()
-    tb.wait()
+if __name__ == "__main__":
+    main()

@@ -1,7 +1,7 @@
-INCLUDE(FindPkgConfig)
-PKG_CHECK_MODULES(PC_ALE ale)
+include(FindPkgConfig)
+pkg_check_modules(PC_ALE ale)
 
-FIND_PATH(
+find_path(
     ALE_INCLUDE_DIRS
     NAMES ale/api.h
     HINTS $ENV{ALE_DIR}/include
@@ -11,7 +11,7 @@ FIND_PATH(
           /usr/include
 )
 
-FIND_LIBRARY(
+find_library(
     ALE_LIBRARIES
     NAMES gnuradio-ale
     HINTS $ENV{ALE_DIR}/lib
@@ -24,7 +24,6 @@ FIND_LIBRARY(
           /usr/lib64
 )
 
-INCLUDE(FindPackageHandleStandardArgs)
-FIND_PACKAGE_HANDLE_STANDARD_ARGS(ALE DEFAULT_MSG ALE_LIBRARIES ALE_INCLUDE_DIRS)
-MARK_AS_ADVANCED(ALE_LIBRARIES ALE_INCLUDE_DIRS)
-
+include(FindPackageHandleStandardArgs)
+find_package_handle_standard_args(ale DEFAULT_MSG ALE_LIBRARIES ALE_INCLUDE_DIRS)
+mark_as_advanced(ALE_LIBRARIES ALE_INCLUDE_DIRS)

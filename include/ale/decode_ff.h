@@ -1,56 +1,53 @@
 /* -*- c++ -*- */
-/* 
- * Copyright 2015 <+YOU OR YOUR COMPANY+>.
- * 
- * This is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 3, or (at your option)
- * any later version.
- * 
- * This software is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- * 
- * You should have received a copy of the GNU General Public License
- * along with this software; see the file COPYING.  If not, write to
- * the Free Software Foundation, Inc., 51 Franklin Street,
- * Boston, MA 02110-1301, USA.
+/*
+ * Copyright 2015 Milen Rangelov <gat3way@gmail.com>
+ * Copyright 2026 gr-ale contributors
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
  */
-
 
 #ifndef INCLUDED_ALE_DECODE_FF_H
 #define INCLUDED_ALE_DECODE_FF_H
 
 #include <ale/api.h>
-#include <gnuradio/block.h>
+#include <gnuradio/sync_block.h>
+#include <string>
+#include <memory>
 
 namespace gr {
   namespace ale {
 
     /*!
-     * \brief <+description of block+>
+     * \brief MIL-STD-188-141A (ALE 2G) decoder block.
      * \ingroup ale
      *
+     * Accepts float audio samples at 8000 Hz from a USB demodulator
+     * and decodes ALE sounding, call establishment, and data words.
+     *
+     * Decoded events are emitted as PMT dictionaries on the "ale_out"
+     * message port. When verbose mode is enabled, human-readable
+     * messages are also printed to stdout for backward compatibility.
      */
-    class ALE_API decode_ff : virtual public gr::block
+    class ALE_API decode_ff : virtual public gr::sync_block
     {
      public:
-      typedef boost::shared_ptr<decode_ff> sptr;
+      typedef std::shared_ptr<decode_ff> sptr;
 
       /*!
-       * \brief Return a shared_ptr to a new instance of ale::decode_ff.
+       * \brief Create a new ALE decoder instance.
        *
-       * To avoid accidental use of raw pointers, ale::decode_ff's
-       * constructor is in a private implementation
-       * class. ale::decode_ff::make is the public interface for
-       * creating new instances.
+       * \param freq      Frequency label in Hz (included in output messages)
+       * \param wdir      Directory for WAV voice recordings (empty = disabled)
+       * \param wsec      Duration in seconds to record after call establishment
+       * \param verbose   Print decoded messages to stdout (default: true)
        */
-      static sptr make(int freq, char *wdir, int wsec);
+      static sptr make(int freq,
+                       const std::string& wdir = "",
+                       int wsec = 0,
+                       bool verbose = true);
     };
 
   } // namespace ale
 } // namespace gr
 
 #endif /* INCLUDED_ALE_DECODE_FF_H */
-

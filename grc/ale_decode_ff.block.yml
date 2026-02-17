@@ -1,0 +1,52 @@
+id: ale_decode_ff
+label: ALE Decoder (MIL-STD-188-141A)
+category: '[ALE]'
+flags: [python, cpp]
+
+templates:
+  imports: import ale
+  make: ale.decode_ff(${freq}, ${wdir}, ${wsec}, ${verbose})
+
+parameters:
+- id: freq
+  label: Frequency (Hz)
+  dtype: int
+  default: 0
+- id: wdir
+  label: WAV Output Directory
+  dtype: string
+  default: ''
+- id: wsec
+  label: WAV Record Duration (s)
+  dtype: int
+  default: 0
+- id: verbose
+  label: Verbose (stdout)
+  dtype: bool
+  default: 'True'
+  options: ['True', 'False']
+
+inputs:
+- label: in
+  dtype: float
+
+asserts:
+- ${wsec >= 0}
+
+documentation: |-
+  MIL-STD-188-141A (ALE 2G) decoder block.
+
+  Accepts 8 kHz float audio from a USB demodulator and decodes
+  ALE sounding, call establishment, and data words.
+
+  Decoded events are emitted as PMT dictionaries on the "ale_out"
+  message port with keys: type, from, to, frequency, ber, timestamp.
+
+  Parameters:
+    Frequency: Center frequency label (Hz) included in output messages.
+    WAV Output Directory: Path where voice recordings are saved.
+                          Leave empty to disable recording.
+    WAV Record Duration: Seconds of audio to capture after call establishment.
+    Verbose: When True, also prints decoded messages to stdout.
+
+file_format: 1

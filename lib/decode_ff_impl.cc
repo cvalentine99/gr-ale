@@ -1,54 +1,38 @@
 /* -*- c++ -*- */
-/* 
+/*
  * Copyright 2015 Milen Rangelov <gat3way@gmail.com>
- * 
- * This is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 3, or (at your option)
- * any later version.
- * 
- * This software is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- * 
- * You should have received a copy of the GNU General Public License
- * along with this software; see the file COPYING.  If not, write to
- * the Free Software Foundation, Inc., 51 Franklin Street,
- * Boston, MA 02110-1301, USA.
+ * Copyright 2026 gr-ale contributors
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
 #ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
-#include "math.h"
-#include <time.h>
-#include <stdio.h>
-#include <unistd.h>
-#include <math.h>
-#include <stdlib.h>
-#include <string.h>
-#include <gnuradio/io_signature.h>
 #include "decode_ff_impl.h"
-
+#include <gnuradio/io_signature.h>
+#include <pmt/pmt.h>
+#include <cmath>
+#include <ctime>
+#include <cstdio>
+#include <cstring>
+#include <algorithm>
+#include <vector>
 
 namespace gr {
-    namespace ale {
+  namespace ale {
 
 	static const char *preamble_types[] = {
 	  "[DATA]", "[THRU]", "[TO]", "[TWS]", "[FROM]", "[TIS]", "[CMD]",
 	  "[REP]"
 	};
 
-
-	// currently unused
-	static const char *CMD_types[] = {
-	  "[Advanced LQA]", "[LQA]", "[DBA]", "[Channels]", "[DTM]", "[Freq]",
-	  "[Mode selection]", "[Noise report]"
+	static const char *preamble_names[] = {
+	  "DATA", "THRU", "TO", "TWS", "FROM", "TIS", "CMD", "REP"
 	};
 
-	char ASCII_Set[128] = {
+	static const char ASCII_Set[128] = {
 		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 		1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
@@ -348,102 +332,53 @@ namespace gr {
 
 	unsigned long decode_ff_impl::golay_encode(unsigned int data)
 	{
-	    unsigned long code;
-	    code = data;
+	    unsigned long code = data;
 	    code <<= 12;
 	    code += encode_table[data];
 	    return code;
 	}
 
-
 	unsigned int decode_ff_impl::golay_decode(unsigned long code, int *errors)
 	{
-	    unsigned int syndrome;
-	    unsigned int data;
-	    unsigned int parity;
+	    unsigned int data   = static_cast<unsigned int>(code >> 12);
+	    unsigned int parity = static_cast<unsigned int>(code & 0x00000FFFUL);
+	    unsigned int syndrome = parity ^ encode_table[data];
 
-	    data   = code>>12;
-	    parity = code&0x00000FFFL;
-
-	    syndrome = parity^encode_table[data];
-
-	    data     = data^(error[syndrome]&0x0FFF);
-	    *errors  = (error[syndrome]&0xF000)>>12;
-	    return   data;
+	    data    = data ^ (error[syndrome] & 0x0FFF);
+	    *errors = (error[syndrome] & 0xF000) >> 12;
+	    return data;
 	}
 
 
 
-	int decode_ff_impl::decode_word (unsigned long word, int nr, int berw)
+	int decode_ff_impl::decode_word(unsigned long word, int nr, int berw)
 	{
-	    unsigned char a, b, c, preamble;
-	    time_t timestamp;
-	    struct tm *UTC_time;
-	    char msg[200];
-	    char tmpBuffer[200];
-	    memset(msg, '\0', 200);
-	    memset(tmpBuffer, '\0', 200);
+	    unsigned char c = word & 0x7F;
+	    unsigned char b = (word >> 7) & 0x7F;
+	    unsigned char a = (word >> 14) & 0x7F;
+	    unsigned char preamble = (word >> 21) & 0x7;
 
-	    timestamp = time(NULL);
-	    UTC_time=gmtime(&timestamp);
-	    sprintf (msg, "[%02d:%02d:%02d] ", UTC_time->tm_hour, UTC_time->tm_min, UTC_time->tm_sec);
-
-	    c = word&0x7F;
-	    b = (word>>7)&0x7F;
-	    a = (word>>14)&0x7F;
-	    preamble = (word>>21)&0x7;
-
-	    if (preamble == 6) 
-	    {
-		int firstletter = (word>>14)&0x0F;
-
-		sprintf (tmpBuffer, "%s ",preamble_types[preamble]);
-		strcat (msg, tmpBuffer);
-		sprintf(tmpBuffer, "%c%c%c",a,b,c);
-		strcat (msg, tmpBuffer);
+	    if (preamble == 6) {
+		// CMD preamble - recognized but not fully decoded
+		return 1;
 	    }
-	    else 
-	    {
-		if((ASCII_Set[a]==ASCII_38)&&(ASCII_Set[b]==ASCII_38)&&(ASCII_Set[c]==ASCII_38)) 
-		{
-		    ber[nr] = berw;
-		    sprintf (tmpBuffer, "%s ",preamble_types[preamble]);
-		    strcat (msg, tmpBuffer);
-		    sprintf(tmpBuffer, "%c%c%c",a,b,c);
-		    strcat (msg, tmpBuffer);
 
+	    if ((ASCII_Set[a] == ASCII_38) && (ASCII_Set[b] == ASCII_38) &&
+		(ASCII_Set[c] == ASCII_38)) {
+		d_ber[nr] = berw;
+		std::string chars{static_cast<char>(a), static_cast<char>(b), static_cast<char>(c)};
 
-		    switch (preamble)
-		    {
-			case 0:
-			    sprintf(data, "%c%c%c",a,b,c);
-			    idata = 1;
-			    break;
-			case 2:
-			    sprintf(to, "%c%c%c",a,b,c);
-			    ito = 1;
-			    break;
-			case 3:
-			    sprintf(tws, "%c%c%c",a,b,c);
-			    itws = 1;
-			    break;
-			case 4:
-			    sprintf(from, "%c%c%c",a,b,c);
-			    ifrom = 1;
-			    break;
-			case 5:
-			    sprintf(tis, "%c%c%c",a,b,c);
-			    itis = 1;
-			    break;
-			case 7:
-			    sprintf(rep, "%c%c%c",a,b,c);
-			    irep = 1;
-			    break;
-			default:
-			    break;
-		    }
+		switch (preamble) {
+		    case 0: d_data = chars; d_idata = 1; break;
+		    case 2: d_to   = chars; d_ito   = 1; break;
+		    case 3: d_tws  = chars; d_itws  = 1; break;
+		    case 4: d_from = chars; d_ifrom = 1; break;
+		    case 5: d_tis  = chars; d_itis  = 1; break;
+		    case 7: d_rep  = chars; d_irep  = 1; break;
+		    default: break;
 		}
-		else return -1;
+	    } else {
+		return -1;
 	    }
 	    return 1;
 	}
@@ -452,28 +387,21 @@ namespace gr {
 
 	unsigned long decode_ff_impl::modem_de_interleave_and_fec(int *input, int *errors)
 	{
-	    int i;
-	    unsigned long worda;
-	    unsigned long wordb;
-	    unsigned int error_a, error_b;
+	    unsigned long worda = 0;
+	    unsigned long wordb = 0;
+	    int error_a, error_b;
 
-	    worda = wordb = 0;
-
-	    for(i = 0; i < VOTE_BUFFER_LENGTH; )
-	    {
-		worda = input[i++] ? (worda<<1)+1 : worda<<1 ;
-		wordb = input[i++] ? (wordb<<1)+1 : wordb<<1 ; 
+	    for (int i = 0; i < VOTE_BUFFER_LENGTH; ) {
+		worda = input[i++] ? (worda << 1) + 1 : worda << 1;
+		wordb = input[i++] ? (wordb << 1) + 1 : wordb << 1;
 	    }
 	    wordb = wordb ^ 0x000FFF;
-	    worda = golay_decode((long)worda,(int*)&error_a);
-	    wordb = golay_decode((long)wordb,(int*)&error_b);
+	    worda = golay_decode(worda, &error_a);
+	    wordb = golay_decode(wordb, &error_b);
 
-	    if(error_a > error_b) 
-		*errors = error_a;
-	    else
-		*errors = error_b;
-	    worda = (worda<<12) + wordb;
-	    return (worda);
+	    *errors = std::max(error_a, error_b);
+	    worda = (worda << 12) + wordb;
+	    return worda;
 	}
 
 
@@ -482,55 +410,44 @@ namespace gr {
 	void decode_ff_impl::modem_new_symbol(int sym, int nr)
 	{
 	    int majority_vote_array[VOTE_BUFFER_LENGTH];
-	    int bad_votes, sum, errors, i;
-	    unsigned long word=0;
-	    int k,j;
+	    int bad_votes, sum, errors;
+	    unsigned long word = 0;
 
+	    d_inew = nr;
 
-	    inew = nr;
-
-	    bits[nr][input_buffer_pos[nr]] = (sym&4) ? 1 : 0;
-	    input_buffer_pos[nr] = (input_buffer_pos[nr]+1)%VOTE_ARRAY_LENGTH;
-	    bits[nr][input_buffer_pos[nr]] = (sym&2) ? 1 : 0;
-	    input_buffer_pos[nr] = (input_buffer_pos[nr]+1)%VOTE_ARRAY_LENGTH;
-	    bits[nr][input_buffer_pos[nr]] = (sym&1) ? 1 : 0;
-	    input_buffer_pos[nr] = (input_buffer_pos[nr]+1)%VOTE_ARRAY_LENGTH;
+	    d_bits[nr][d_input_buffer_pos[nr]] = (sym & 4) ? 1 : 0;
+	    d_input_buffer_pos[nr] = (d_input_buffer_pos[nr] + 1) % VOTE_ARRAY_LENGTH;
+	    d_bits[nr][d_input_buffer_pos[nr]] = (sym & 2) ? 1 : 0;
+	    d_input_buffer_pos[nr] = (d_input_buffer_pos[nr] + 1) % VOTE_ARRAY_LENGTH;
+	    d_bits[nr][d_input_buffer_pos[nr]] = (sym & 1) ? 1 : 0;
+	    d_input_buffer_pos[nr] = (d_input_buffer_pos[nr] + 1) % VOTE_ARRAY_LENGTH;
 
 	    bad_votes = 0;
-	    for(i=0; i<VOTE_BUFFER_LENGTH; i++)
-	    {
-		sum  = bits[nr][(i+input_buffer_pos[nr])%VOTE_ARRAY_LENGTH];
-		sum += bits[nr][(i+input_buffer_pos[nr]+SYMBOLS_PER_WORD)%VOTE_ARRAY_LENGTH];
-		sum += bits[nr][(i+input_buffer_pos[nr]+(2*SYMBOLS_PER_WORD))%VOTE_ARRAY_LENGTH];
-		if(( sum == 1 ) || ( sum == 2)) bad_votes++; 
+	    for (int i = 0; i < VOTE_BUFFER_LENGTH; i++) {
+		sum  = d_bits[nr][(i + d_input_buffer_pos[nr]) % VOTE_ARRAY_LENGTH];
+		sum += d_bits[nr][(i + d_input_buffer_pos[nr] + SYMBOLS_PER_WORD) % VOTE_ARRAY_LENGTH];
+		sum += d_bits[nr][(i + d_input_buffer_pos[nr] + (2 * SYMBOLS_PER_WORD)) % VOTE_ARRAY_LENGTH];
+		if ((sum == 1) || (sum == 2)) bad_votes++;
 		majority_vote_array[i] = vote_lookup[sum];
 	    }
 
-	    ber[nr]=26;
+	    d_ber[nr] = BER_SENTINEL;
 
-	    if( word_sync[nr] == NOT_WORD_SYNC )
-	    {
-		if( bad_votes <= BAD_VOTE_THRESHOLD )
-		{
-		    word = modem_de_interleave_and_fec(majority_vote_array,&errors);
-		    if(errors <= SYNC_ERROR_THRESHOLD)
-		    {
-			int err = decode_word(word,nr,bad_votes);
-			word_sync[nr] = WORD_SYNC;
-			word_sync_position[nr] = input_buffer_pos[nr]; 
+	    if (d_word_sync[nr] == NOT_WORD_SYNC) {
+		if (bad_votes <= BAD_VOTE_THRESHOLD) {
+		    word = modem_de_interleave_and_fec(majority_vote_array, &errors);
+		    if (errors <= SYNC_ERROR_THRESHOLD) {
+			decode_word(word, nr, bad_votes);
+			d_word_sync[nr] = WORD_SYNC;
+			d_word_sync_position[nr] = d_input_buffer_pos[nr];
 		    }
 		}
-	    }
-	    else
-	    {
-		if(input_buffer_pos[nr]==word_sync_position[nr])
-		{
-		    word = modem_de_interleave_and_fec(majority_vote_array,&errors);
-		    decode_word (word,nr,bad_votes);
-		}
-		else 
-		{
-		    word_sync[nr] = NOT_WORD_SYNC;
+	    } else {
+		if (d_input_buffer_pos[nr] == d_word_sync_position[nr]) {
+		    word = modem_de_interleave_and_fec(majority_vote_array, &errors);
+		    decode_word(word, nr, bad_votes);
+		} else {
+		    d_word_sync[nr] = NOT_WORD_SYNC;
 		}
 	    }
 	}
@@ -538,366 +455,394 @@ namespace gr {
 
 
 
-	void decode_ff_impl::modem_init(void)
+	void decode_ff_impl::modem_init()
 	{
-	    int i,j,k;
+	    d_bestpos = 0;
+	    d_lastber = BER_SENTINEL;
+	    d_recording = false;
+	    d_wavsamples = 0;
+	    d_wavfile = nullptr;
 
-	    bestpos = 0;
-	    lastber = 26;
-	    recording = 0;
-	    wavsamples = 0;
-	    for(i=0; i<FFT_SIZE; i++)
-	    {
-		fft_cs_twiddle[i] = cos((-2.0*PI*i)/FFT_SIZE);
-		fft_ss_twiddle[i] = sin((-2.0*PI*i)/FFT_SIZE);
-		fft_history[i]    = 0;
+	    for (int i = 0; i < FFT_SIZE; i++) {
+		d_fft_cs_twiddle[i] = std::cos((-2.0 * M_PI * i) / FFT_SIZE);
+		d_fft_ss_twiddle[i] = std::sin((-2.0 * M_PI * i) / FFT_SIZE);
+		d_fft_history[i] = 0.0;
+		d_fft_mag[i] = 0.0;
+		d_fft_out[i] = complex_d(0.0, 0.0);
 	    }
-	    fft_history_offset = 0;
-	    stage = 0;state_count=0;state=0;
-	    sample_count=0;
-	    mag_history_offset=0;
-	    for (i=0;i<NR;i++) 
-	    {
-		word_sync[i] = NOT_WORD_SYNC;
-		last_symbol[i]=0;
-		last_sync_position[i]=0;
-		ber[i]=26;
+	    d_fft_history_offset = 0;
+	    d_stage = 0;
+	    d_state_count = 0;
+	    d_state = 0;
+	    d_sample_count = 0;
+	    d_mag_history_offset = 0;
 
-		for (j=0;j<FFT_SIZE;j++)
-		{
-		    mag_sum[i][j]=0;
-		    fft_mag[j]=fft_out[j].real=fft_out[j].imag=0;
-		    //for (k=0;k<SYMBOLS_PER_WORD;k++) mag_history[i][j][k]=0;
+	    for (int i = 0; i < NR; i++) {
+		d_word_sync[i] = NOT_WORD_SYNC;
+		d_last_symbol[i] = 0;
+		d_last_sync_position[i] = 0;
+		d_ber[i] = BER_SENTINEL;
+		d_started[i] = 0;
+		d_input_buffer_pos[i] = 0;
+		d_word_sync_position[i] = 0;
+
+		for (int j = 0; j < FFT_SIZE; j++) {
+		    d_mag_sum[i][j] = 0.0;
 		}
-		word_sync[i]=0;
-		for (k=0;k<VOTE_ARRAY_LENGTH;k++) bits[i][k]=0;
-		input_buffer_pos[i]=0;
-		word_sync_position[i]=0;
+		for (int k = 0; k < VOTE_ARRAY_LENGTH; k++) {
+		    d_bits[i][k] = 0;
+		}
 	    }
+
+	    d_to.clear(); d_from.clear(); d_data.clear();
+	    d_rep.clear(); d_tis.clear(); d_tws.clear();
+	    d_current.clear(); d_current2.clear();
 	}
 
 
 
-	void decode_ff_impl::log(char *current, char *current2, int state, int ber)
+	void decode_ff_impl::emit_message(const std::string& current,
+	                                   const std::string& current2,
+	                                   int state, int ber)
 	{
-	    char msg[256];
-	    struct tm *UTC_time;
-	    time_t timestamp;
-	    char tmpBuffer[200];
-	    int i;
+	    // Clean '@' padding from ALE call signs
+	    std::string clean_cur = current;
+	    std::string clean_cur2 = current2;
+	    for (auto& ch : clean_cur)  if (ch == '@') ch = '\0';
+	    for (auto& ch : clean_cur2) if (ch == '@') ch = '\0';
+	    clean_cur  = clean_cur.c_str();  // truncate at first null
+	    clean_cur2 = clean_cur2.c_str();
 
-	    memset(msg, '\0', 200);
-	    memset(tmpBuffer, '\0', 200);
-	    timestamp = time(NULL);
-	    UTC_time=gmtime(&timestamp);
-	    for (i=0;i<32;i++) if (current[i]=='@') current[i]=0;
-	    for (i=0;i<32;i++) if (current2[i]=='@') current2[i]=0;
+	    time_t timestamp = std::time(nullptr);
+	    struct tm utc_buf;
+	    gmtime_r(&timestamp, &utc_buf);
 
+	    std::string event_type;
+	    char time_str[32];
+	    std::snprintf(time_str, sizeof(time_str), "%02d:%02d:%02d",
+	                  utc_buf.tm_hour, utc_buf.tm_min, utc_buf.tm_sec);
 
-	    switch (state)
-	    {
+	    switch (state) {
 		case 2:
-		    sprintf (msg, "[%02d:%02d:%02d] [FRQ %d] [Sounding THIS WAS] [From: %s ] [His BER: %d]\n", UTC_time->tm_hour,UTC_time->tm_min, UTC_time->tm_sec, frequency, current, ber);
-		    printf(msg);
-		    state = 0;
-		    memset(current,'\0',32);
+		    event_type = "SOUNDING_TWS";
+		    if (d_verbose) {
+			std::printf("[%s] [FRQ %d] [Sounding THIS WAS] [From: %s] [BER: %d]\n",
+			            time_str, d_frequency, clean_cur.c_str(), ber);
+			std::fflush(stdout);
+		    }
 		    break;
 		case 3:
-		    sprintf (msg, "[%02d:%02d:%02d] [FRQ %d] [Sounding THIS IS] [From: %s ] [His BER: %d]\n", UTC_time->tm_hour,UTC_time->tm_min, UTC_time->tm_sec, frequency, current, ber);
-		    printf(msg);
-		    state = 0;
-		    memset(current,'\0',32);
-		    break;
-		case 5:
-		    if (stage==1)
-			sprintf (msg, "[%02d:%02d:%02d] [FRQ %d] [Call] [From: %s ] [To: %s] [His BER: %d]\n", UTC_time->tm_hour,UTC_time->tm_min, UTC_time->tm_sec, frequency, current, current2, ber);
-		    if (stage==2)
-			sprintf (msg, "[%02d:%02d:%02d] [FRQ %d] [Call ACK] [From: %s ] [To: %s] [His BER: %d]\n", UTC_time->tm_hour,UTC_time->tm_min, UTC_time->tm_sec,frequency,  current, current2, ber);
-		    if (stage==3)
-		    {
-			sprintf (msg, "[%02d:%02d:%02d] [FRQ %d] [Call EST] [From: %s ] [To: %s] [His BER: %d]\n", UTC_time->tm_hour,UTC_time->tm_min, UTC_time->tm_sec,frequency,  current, current2, ber);
-			if (!recording) start_wav();
+		    event_type = "SOUNDING_TIS";
+		    if (d_verbose) {
+			std::printf("[%s] [FRQ %d] [Sounding THIS IS] [From: %s] [BER: %d]\n",
+			            time_str, d_frequency, clean_cur.c_str(), ber);
+			std::fflush(stdout);
 		    }
-		    printf(msg);
-		    state = 0;
-		    memset(current,'\0',32);
 		    break;
+		case 5: {
+		    if (d_stage == 1) event_type = "CALL";
+		    else if (d_stage == 2) event_type = "CALL_ACK";
+		    else if (d_stage >= 3) {
+			event_type = "CALL_EST";
+			if (!d_recording) start_wav();
+		    }
+		    if (d_verbose) {
+			std::printf("[%s] [FRQ %d] [%s] [From: %s] [To: %s] [BER: %d]\n",
+			            time_str, d_frequency, event_type.c_str(),
+			            clean_cur.c_str(), clean_cur2.c_str(), ber);
+			std::fflush(stdout);
+		    }
+		    break;
+		}
+		default:
+		    return;
 	    }
+
+	    // Emit structured PMT message
+	    pmt::pmt_t msg = pmt::make_dict();
+	    msg = pmt::dict_add(msg, pmt::intern("type"),
+	                        pmt::intern(event_type));
+	    msg = pmt::dict_add(msg, pmt::intern("from"),
+	                        pmt::intern(clean_cur));
+	    if (!clean_cur2.empty()) {
+		msg = pmt::dict_add(msg, pmt::intern("to"),
+		                    pmt::intern(clean_cur2));
+	    }
+	    msg = pmt::dict_add(msg, pmt::intern("frequency"),
+	                        pmt::from_long(d_frequency));
+	    msg = pmt::dict_add(msg, pmt::intern("ber"),
+	                        pmt::from_long(ber));
+	    msg = pmt::dict_add(msg, pmt::intern("timestamp"),
+	                        pmt::from_double(static_cast<double>(timestamp)));
+	    msg = pmt::dict_add(msg, pmt::intern("stage"),
+	                        pmt::from_long(d_stage));
+
+	    message_port_pub(d_port_ale_out, msg);
 	}
 
 
 
 	void decode_ff_impl::start_wav()
 	{
-	    int i, s_rate, b_rate;
-	    char channels[2] = {1,0};
-	    char align[2] = {2,0};
-	    unsigned char samp_rate[4] = {0, 0, 0, 0};
-	    unsigned char byte_rate[4] = {0, 0, 0, 0};
-	    char path[1024];
-	    struct tm *UTC_time;
-	    time_t timestamp;
+	    if (d_wavdir.empty() || d_wavsec <= 0) return;
 
+	    time_t timestamp = std::time(nullptr);
+	    struct tm utc_buf;
+	    gmtime_r(&timestamp, &utc_buf);
 
-	    timestamp = time(NULL);
-	    UTC_time=gmtime(&timestamp);
+	    char path[1200];
+	    std::snprintf(path, sizeof(path), "%s/%02d-%02d-%02d_%d_%s_%s.wav",
+	                  d_wavdir.c_str(),
+	                  utc_buf.tm_hour, utc_buf.tm_min, utc_buf.tm_sec,
+	                  d_frequency, d_current.c_str(), d_current2.c_str());
 
-
-	    sprintf (path, "%s/%02d:%02d:%02d-%d-%s-%s.wav", wavdir,UTC_time->tm_hour,UTC_time->tm_min, UTC_time->tm_sec, frequency, current, current2);
-	    printf("Recording %d seconds of communication in %s\n",wavsec,path);
-	    wavfile = fopen(path,"w");
-
-	    s_rate = 8000;
-	    b_rate = 8000 * 2;
-	    for (i=0; i<4; i++) 
-	    {
-		    samp_rate[i] = (unsigned char)((s_rate >> (8*i)) & 0xFF);
-		    byte_rate[i] = (unsigned char)((b_rate >> (8*i)) & 0xFF);
+	    d_wavfile = std::fopen(path, "wb");
+	    if (!d_wavfile) {
+		GR_LOG_ERROR(d_logger, "Failed to open WAV file: " + std::string(path));
+		return;
 	    }
-	    fwrite("RIFF",     1, 4, wavfile);
-	    fwrite("\xFF\xFF\xFF\xFF", 1, 4, wavfile);  /* size */
-	    fwrite("WAVE",     1, 4, wavfile);
-	    fwrite("fmt ",     1, 4, wavfile);
-	    fwrite("\x10\0\0\0", 1, 4, wavfile);  /* size */
-	    fwrite("\1\0",     1, 2, wavfile);  /* pcm */
-	    fwrite(channels,   1, 2, wavfile);
-	    fwrite(samp_rate,  1, 4, wavfile);
-	    fwrite(byte_rate,  1, 4, wavfile);
-	    fwrite(align, 1, 2, wavfile);
-	    fwrite("\x10\0",     1, 2, wavfile);  /* bits per channel */
-	    fwrite("data",     1, 4, wavfile);
-	    fwrite("\xFF\xFF\xFF\xFF", 1, 4, wavfile);  /* size */
-	    recording=1;
-	    wavsamples=0;
-	}
 
+	    if (d_verbose) {
+		std::printf("Recording %d seconds of communication in %s\n", d_wavsec, path);
+		std::fflush(stdout);
+	    }
+
+	    int s_rate = 8000;
+	    int b_rate = s_rate * 2;  // 16-bit mono
+	    unsigned char samp_rate[4], byte_rate[4];
+	    char channels[2] = {1, 0};
+	    char align[2] = {2, 0};
+
+	    for (int i = 0; i < 4; i++) {
+		samp_rate[i] = static_cast<unsigned char>((s_rate >> (8 * i)) & 0xFF);
+		byte_rate[i] = static_cast<unsigned char>((b_rate >> (8 * i)) & 0xFF);
+	    }
+
+	    std::fwrite("RIFF",                  1, 4, d_wavfile);
+	    std::fwrite("\xFF\xFF\xFF\xFF",       1, 4, d_wavfile);
+	    std::fwrite("WAVE",                  1, 4, d_wavfile);
+	    std::fwrite("fmt ",                  1, 4, d_wavfile);
+	    std::fwrite("\x10\0\0\0",            1, 4, d_wavfile);
+	    std::fwrite("\1\0",                  1, 2, d_wavfile);
+	    std::fwrite(channels,                1, 2, d_wavfile);
+	    std::fwrite(samp_rate,               1, 4, d_wavfile);
+	    std::fwrite(byte_rate,               1, 4, d_wavfile);
+	    std::fwrite(align,                   1, 2, d_wavfile);
+	    std::fwrite("\x10\0",                1, 2, d_wavfile);
+	    std::fwrite("data",                  1, 4, d_wavfile);
+	    std::fwrite("\xFF\xFF\xFF\xFF",       1, 4, d_wavfile);
+
+	    d_recording = true;
+	    d_wavsamples = 0;
+	}
 
 	void decode_ff_impl::stop_wav()
 	{
-	    fclose(wavfile);
-	    recording = 0;
+	    if (d_wavfile) {
+		std::fclose(d_wavfile);
+		d_wavfile = nullptr;
+	    }
+	    d_recording = false;
 	}
 
 
 
-	void decode_ff_impl::do_modem(float *sample, int length)
+	void decode_ff_impl::do_modem(const float *sample, int length)
 	{
-	    int i,j,k,n,max_offset=0;
-	    double new_sample;
-	    double old_sample;
-	    double temp_real;
-	    double temp_imag;
-	    double max_magnitude=0;
-	    char s1[4],s2[4];
-	    unsigned short ssample[65535];
-	    int bestber=26;
-	    int ito2,itws2,ifrom2,itis2,irep2,idata2;
-	    char to2[4]={0,0,0,0},tws2[4]={0,0,0,0},from2[4]={0,0,0,0},tis2[4]={0,0,0,0},rep2[4]={0,0,0,0},data2[4]={0,0,0,0};
-	    int temppos=0;
+	    int n, max_offset = 0;
+	    double new_sample, old_sample, temp_real, temp_imag;
+	    double max_magnitude = 0.0;
+	    int bestber = BER_SENTINEL;
+	    int ito2, itws2, ifrom2, itis2, irep2, idata2;
+	    std::string to2, tws2, from2, tis2, rep2, data2;
+	    int temppos = 0;
 
-
-	    if (recording)
-	    {
-		wavsamples+=length;
-		for(i=0; i<length; i++) ssample[i] = (int)(sample[i]/=0.00003051757);
-		fwrite(ssample,1,length,wavfile);
-		if (wavsamples>=wavsec*8000)
-		{
+	    // FIX B2/B3/B4: WAV recording without mutating input buffer
+	    if (d_recording && d_wavfile) {
+		std::vector<int16_t> wav_buf(length);
+		for (int i = 0; i < length; i++) {
+		    double scaled = sample[i] / 0.00003051757;
+		    scaled = std::max(-32768.0, std::min(32767.0, scaled));
+		    wav_buf[i] = static_cast<int16_t>(scaled);
+		}
+		std::fwrite(wav_buf.data(), sizeof(int16_t), length, d_wavfile);
+		d_wavsamples += length;
+		if (d_wavsamples >= d_wavsec * 8000) {
 		    stop_wav();
 		}
 	    }
 
-	    for(i=0; i<length; i++)
-	    {
-	/*
-		if(sample[i]&0x8000)
-		{
-		  new_sample = -(((~sample[i])&0x7FFF)*0.00003051757);
-		}
-		else
-		{
-		  new_sample = sample[i]*0.00003051757;
-		}
-	*/
+	    for (int i = 0; i < length; i++) {
 		new_sample = sample[i];
 
-		old_sample = fft_history[fft_history_offset];
-		fft_history[fft_history_offset] = new_sample;
+		old_sample = d_fft_history[d_fft_history_offset];
+		d_fft_history[d_fft_history_offset] = new_sample;
 
-		for(n=0; n<FFT_SIZE/2; n++)
-		{
-		    temp_real       = fft_out[n].real-old_sample+new_sample;
-		    temp_imag       = fft_out[n].imag;
-		    fft_out[n].real = (temp_real*fft_cs_twiddle[n]) - (temp_imag*fft_ss_twiddle[n]);
-		    fft_out[n].imag = (temp_real*fft_ss_twiddle[n]) + (temp_imag*fft_cs_twiddle[n]);
-		    fft_mag[n]      = sqrt((fft_out[n].real*fft_out[n].real)+(fft_out[n].imag*fft_out[n].imag))*5;
+		// Sliding DFT update (Goertzel-style)
+		for (n = 0; n < FFT_SIZE / 2; n++) {
+		    temp_real = d_fft_out[n].real() - old_sample + new_sample;
+		    temp_imag = d_fft_out[n].imag();
+		    d_fft_out[n] = complex_d(
+			(temp_real * d_fft_cs_twiddle[n]) - (temp_imag * d_fft_ss_twiddle[n]),
+			(temp_real * d_fft_ss_twiddle[n]) + (temp_imag * d_fft_cs_twiddle[n])
+		    );
+		    d_fft_mag[n] = std::abs(d_fft_out[n]) * 5.0;
 		}
 
-		max_magnitude = 0;
-		for( n = 1; n <= 27; n++)
-		{
-		    if (( fft_mag[n] > max_magnitude ))
-		    {
-			max_magnitude = fft_mag[n];
-			max_offset    = n;
+		// Peak frequency bin detection (bins 1-27)
+		max_magnitude = 0.0;
+		for (n = 1; n <= 27; n++) {
+		    if (d_fft_mag[n] > max_magnitude) {
+			max_magnitude = d_fft_mag[n];
+			max_offset = n;
 		    }
 		}
 
-
-		for (n=0;n<NR;n++)
-		{
-		    mag_sum[n][sample_count] += max_magnitude;
-		    //mag_history[n][sample_count[n]][mag_history_offset[n]] = max_magnitude;
+		// Accumulate magnitude for symbol timing
+		for (n = 0; n < NR; n++) {
+		    d_mag_sum[n][d_sample_count] += max_magnitude;
 		}
 
-
-		for (j=0;j<NR;j++) if(word_sync[j] == NOT_WORD_SYNC)
-		{
-		    max_magnitude = 0;
-		    for( n=0; n < FFT_SIZE; n++)
-		    {
-			if(mag_sum[j][n] > max_magnitude)
-			{
-			    max_magnitude = mag_sum[j][n];
-			    last_sync_position[j] = n;
+		// Find best sync position for unsynchronized channels
+		for (int j = 0; j < NR; j++) {
+		    if (d_word_sync[j] == NOT_WORD_SYNC) {
+			max_magnitude = 0.0;
+			for (n = 0; n < FFT_SIZE; n++) {
+			    if (d_mag_sum[j][n] > max_magnitude) {
+				max_magnitude = d_mag_sum[j][n];
+				d_last_sync_position[j] = n;
+			    }
 			}
 		    }
 		}
 
-
-		for (n=0;n<NR;n++) if (sample_count==last_sync_position[n])
-		{
-		      last_symbol[n] = g_symbol_lookup[n][max_offset]; 
-		}
-
-
-		ito=ifrom=itis=irep=idata=itws=0;
-
-
-
-		bestber=26;
-		ito2=itws2=ifrom2=itis2=irep2=idata2=0;
-		if(sample_count == 0 ) for (n=0;n<NR;n++) 
-		{
-		    modem_new_symbol(last_symbol[n], n);
-
-		    if ((ber[n]<bestber)&&((bestpos==0)||(bestpos==n)))
-		    {
-			ito2=ito;itws2=itws;ifrom2=ifrom;itis2=itis;irep2=irep;idata2=idata;
-			memcpy(to2,to,3);memcpy(tws2,tws,3);memcpy(from2,from,3);memcpy(tis2,tis,3);memcpy(rep2,rep,3);memcpy(data2,data,3);
-			bestber = ber[inew];
-			temppos=n;
+		// Latch symbol at sync position
+		for (n = 0; n < NR; n++) {
+		    if (d_sample_count == d_last_sync_position[n]) {
+			d_last_symbol[n] = g_symbol_lookup[n][max_offset];
 		    }
 		}
-		if (temppos!=0) bestpos = temppos;
-		inew=bestpos;
 
-		if (ito2) 
-		{
-		    if ((state!=0) && (state!=1)) log(current,current2,state,lastber);
-		    strcpy(current,to2);
-		    //printf("To: %s\n",to);
-		    state = 1;
-		    state_count = 0;
-		    lastber = bestber;
-		}
+		// Reset per-sample decode flags
+		d_ito = d_ifrom = d_itis = d_irep = d_idata = d_itws = 0;
 
-		if (itws2) 
-		{
-		    if ((state!=0) && (state!=2)) log(current,current2,state,lastber);
-		    strcpy(current,tws2);
-		    //printf("TWS: %s\n",tws);
-		    state = 2;
-		    state_count = 0;
-		    lastber = bestber;
-		}
+		// Process symbols at sample_count == 0
+		bestber = BER_SENTINEL;
+		ito2 = itws2 = ifrom2 = itis2 = irep2 = idata2 = 0;
+		temppos = 0;
 
-		if (itis2) 
-		{
-		    if ((state!=0) && (state!=3)&&(state!=5)&&(state!=1)) log(current,current2,state,lastber);
-		    //printf("TIS: %s\n",tis);
-		    if (state==1)
-		    {
-			memset(s1,0,4);
-			memset(s2,0,4);
-			strncpy(s1,current,3);
-			strncpy(s2,current2,3);
-			strcpy(current2,current);
-			state=5;
-			if ((stage==0)||(stage>3)) stage=0;
-			if (stage>0)
-			{
-			  //printf("stage=%d  tis=%s,s2=%s,current=%s, s1=%s\n",stage,tis,s2,current,s1);
-			  if ((strncmp(tis2,s2,3)==0)&&(strncmp(current,s1,3)==0))
-			  {
-			      stage++;
-			  }
-			  else stage = 1;
+		if (d_sample_count == 0) {
+		    for (n = 0; n < NR; n++) {
+			modem_new_symbol(d_last_symbol[n], n);
+
+			if ((d_ber[n] < bestber) &&
+			    ((d_bestpos == 0) || (d_bestpos == n))) {
+			    ito2 = d_ito; itws2 = d_itws; ifrom2 = d_ifrom;
+			    itis2 = d_itis; irep2 = d_irep; idata2 = d_idata;
+			    to2 = d_to; tws2 = d_tws; from2 = d_from;
+			    tis2 = d_tis; rep2 = d_rep; data2 = d_data;
+			    bestber = d_ber[d_inew];
+			    temppos = n;
 			}
-			else stage=1;
-			state_count = 0;
 		    }
-		    else
-		    {
-		      state = 3;
-		      state_count = 0;
+		}
+
+		if (temppos != 0) d_bestpos = temppos;
+		d_inew = d_bestpos;
+
+		// Protocol state machine
+		if (ito2) {
+		    if ((d_state != 0) && (d_state != 1))
+			emit_message(d_current, d_current2, d_state, d_lastber);
+		    d_current = to2;
+		    d_state = 1;
+		    d_state_count = 0;
+		    d_lastber = bestber;
+		}
+
+		if (itws2) {
+		    if ((d_state != 0) && (d_state != 2))
+			emit_message(d_current, d_current2, d_state, d_lastber);
+		    d_current = tws2;
+		    d_state = 2;
+		    d_state_count = 0;
+		    d_lastber = bestber;
+		}
+
+		if (itis2) {
+		    if ((d_state != 0) && (d_state != 3) &&
+			(d_state != 5) && (d_state != 1))
+			emit_message(d_current, d_current2, d_state, d_lastber);
+
+		    if (d_state == 1) {
+			std::string s1 = d_current.substr(0, 3);
+			std::string s2 = d_current2.substr(0, 3);
+			d_current2 = d_current;
+			d_state = 5;
+			if ((d_stage == 0) || (d_stage > 3)) d_stage = 0;
+			if (d_stage > 0) {
+			    if (tis2.substr(0, 3) == s2 && d_current.substr(0, 3) == s1)
+				d_stage++;
+			    else
+				d_stage = 1;
+			} else {
+			    d_stage = 1;
+			}
+			d_state_count = 0;
+		    } else {
+			d_state = 3;
+			d_state_count = 0;
 		    }
-		    strcpy(current,tis2);
-		    lastber = bestber;
+		    d_current = tis2;
+		    d_lastber = bestber;
 		}
 
-		if (ifrom2) 
-		{
-		    if ((state!=0) && (state!=4)) log(current,current2,state,lastber);
-		    strcpy(current,from2);
-		    //printf("From: %s\n",from);
-		    state = 4;
-		    state_count = 0;
-		    lastber = bestber;
+		if (ifrom2) {
+		    if ((d_state != 0) && (d_state != 4))
+			emit_message(d_current, d_current2, d_state, d_lastber);
+		    d_current = from2;
+		    d_state = 4;
+		    d_state_count = 0;
+		    d_lastber = bestber;
 		}
 
-		if (idata2) 
-		{
-		    //printf("Data: %s\n",data);
-		    if ((state < 6)&&(state>0))
-		    {
-			strcat(current,data2);
+		// FIX B5: Safe string append with length limit
+		if (idata2) {
+		    if ((d_state < 6) && (d_state > 0) && d_current.size() < 60) {
+			d_current += data2;
 		    }
-		    state_count = 0;
-		    lastber = bestber;
+		    d_state_count = 0;
+		    d_lastber = bestber;
 		}
 
-		if (irep2) 
-		{
-		    //printf("Rep: %s\n",rep);
-		    if ((state < 6)&&(state>0))
-		    {
-			strcat(current,rep2);
+		if (irep2) {
+		    if ((d_state < 6) && (d_state > 0) && d_current.size() < 60) {
+			d_current += rep2;
 		    }
-		    state_count = 0;
-		    lastber = bestber;
-		}
-		state_count++;
-
-		if ((state_count == 16000)&&(state))
-		{
-		  log(current,current2,state,lastber);
-		  state = 0;
-		  state_count = 0;
+		    d_state_count = 0;
+		    d_lastber = bestber;
 		}
 
-		fft_history_offset = (fft_history_offset+1)%FFT_SIZE;
-		sample_count = (sample_count+1)%MOD_64; 
+		d_state_count++;
 
-		if(sample_count == 0)
-		{
-		    mag_history_offset = (mag_history_offset+1)%SYMBOLS_PER_WORD;
-		    if (mag_history_offset==0)
-		    for (n=0;n<NR;n++) 
-		    {
-			for (j=0;j<FFT_SIZE;j++)
-			{
-			    mag_sum[n][j]=0;
+		// Timeout: increased to 4 seconds (was 2s), reset bestpos (FIX B9)
+		if ((d_state_count == STATE_TIMEOUT_SAMPLES) && (d_state)) {
+		    emit_message(d_current, d_current2, d_state, d_lastber);
+		    d_state = 0;
+		    d_state_count = 0;
+		    d_bestpos = 0;
+		}
+
+		d_fft_history_offset = (d_fft_history_offset + 1) % FFT_SIZE;
+		d_sample_count = (d_sample_count + 1) % MOD_64;
+
+		if (d_sample_count == 0) {
+		    d_mag_history_offset = (d_mag_history_offset + 1) % SYMBOLS_PER_WORD;
+		    if (d_mag_history_offset == 0) {
+			for (n = 0; n < NR; n++) {
+			    for (int j = 0; j < FFT_SIZE; j++) {
+				d_mag_sum[n][j] = 0.0;
+			    }
 			}
 		    }
 		}
@@ -908,56 +853,44 @@ namespace gr {
 
 
 	decode_ff::sptr
-	decode_ff::make(int freq, char *wdir, int wsec)
+	decode_ff::make(int freq, const std::string& wdir, int wsec, bool verbose)
 	{
-	    return gnuradio::get_initial_sptr
-	      (new decode_ff_impl(freq,wdir,wsec));
+	    return gnuradio::get_initial_sptr(
+	        new decode_ff_impl(freq, wdir, wsec, verbose));
 	}
 
-
-	/*
-	  * The private constructor
-	  */
-	decode_ff_impl::decode_ff_impl(int freq, char *wdir, int wsec)
-	  : gr::block("decode_ff",
-		  gr::io_signature::make(1, 1, sizeof(float)),
-		  gr::io_signature::make(0, 0, 0))/*sizeof(char))*/
+	decode_ff_impl::decode_ff_impl(int freq,
+	                               const std::string& wdir,
+	                               int wsec,
+	                               bool verbose)
+	  : gr::sync_block("decode_ff",
+	        gr::io_signature::make(1, 1, sizeof(float)),
+	        gr::io_signature::make(0, 0, 0)),
+	    d_frequency(freq),
+	    d_wavdir(wdir),
+	    d_wavsec(wsec),
+	    d_verbose(verbose),
+	    d_recording(false),
+	    d_wavfile(nullptr),
+	    d_wavsamples(0),
+	    d_port_ale_out(pmt::intern("ale_out"))
 	{
-	    if ((wdir)&&(wsec!=0)) strcpy(wavdir,wdir);
-	    wavsec = wsec;
 	    modem_init();
-	    frequency = freq;
+	    message_port_register_out(d_port_ale_out);
 	}
 
-	/*
-	  * Our virtual destructor.
-	  */
 	decode_ff_impl::~decode_ff_impl()
 	{
-	}
-
-	void
-	decode_ff_impl::forecast (int noutput_items, gr_vector_int &ninput_items_required)
-	{
-	    /* <+forecast+> e.g. ninput_items_required[0] = noutput_items */
+	    stop_wav();
 	}
 
 	int
-	decode_ff_impl::general_work (int noutput_items,
-			    gr_vector_int &ninput_items,
-			    gr_vector_const_void_star &input_items,
-			    gr_vector_void_star &output_items)
+	decode_ff_impl::work(int noutput_items,
+	                     gr_vector_const_void_star& input_items,
+	                     gr_vector_void_star& output_items)
 	{
-	    const float *in = (const float *) input_items[0];
-	    unsigned ninputs = ninput_items[0];
-
-	    // Do <+signal processing+>
-	    do_modem((float*)in,ninputs);
-	    consume_each (noutput_items);
-	    // Tell runtime system how many input items we consumed on
-	    // each input stream.
-
-	    // Tell runtime system how many output items we produced.
+	    const float* in = static_cast<const float*>(input_items[0]);
+	    do_modem(in, noutput_items);
 	    return noutput_items;
 	}
 
